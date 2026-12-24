@@ -304,7 +304,20 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .items { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
 .item { display: flex; align-items: stretch; border-top: 1px solid var(--line); }
 .item:first-child { border-top: 0; }
-.rowlab { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 10px 14px; min-height: 56px; cursor: pointer; }
+.rowlab { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 6px 14px 6px 4px; min-height: 56px; }
+/* Only the box checks an item off. Its tap area is a little bigger than the box, but stops short of the item's name. */
+.chkhit { flex: none; display: flex; align-items: center; justify-content: center; width: 46px; min-height: 46px; cursor: pointer; }
+/* Tapping an item's name opens its edit form. The small pencil is a hint, not a button of its own. */
+.line.edit { display: block; padding: 4px 0; margin: 0; border: 0; background: transparent; text-align: left; color: inherit; font: inherit; overflow-wrap: anywhere; }
+.line.edit .pen { margin-left: 6px; color: var(--muted); font-size: 13px; opacity: 0.7; }
+.item.done .line.edit .pen { opacity: 0.5; }
+/* Edit form for one list item, shown in place of the row. */
+.iedit { flex: 1; min-width: 0; display: grid; gap: 8px; padding: 12px 14px; }
+.iedit input, .iedit select { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; color: var(--fg); }
+.iedit .two { display: grid; grid-template-columns: 88px 1fr; gap: 8px; }
+.iedit .flab { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.iedit .note2 { margin: 0; font-size: 12px; color: var(--muted); }
+.iedit .actions { margin: 2px 0 0; }
 .chk {
   appearance: none;
   -webkit-appearance: none;
@@ -353,7 +366,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   margin: -4px 0;
   text-decoration: underline;
 }
-.item.skip .rowlab { cursor: default; }
+.item.skip .rowlab { cursor: default; padding-left: 14px; }
 /* Section tag on each item: a small pill sized to its text. An invisible picker sits on top, so a tap opens the phone's own list. */
 .tagsel {
   position: relative;
@@ -700,8 +713,9 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   /* ---------- State ---------- */
   var S = {
     recipes: [],
-    list: { extras: [], checked: {}, overrides: {}, cats: {}, order: [], tags: {}, sections: [] },
+    list: { extras: [], checked: {}, overrides: {}, edits: {}, cats: {}, order: [], tags: {}, sections: [] },
     costco: { items: [], checked: {} },
+    editing: null,
     reorder: false,
     editSections: false,
     confirmClear: false,
@@ -771,6 +785,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
       if (d) { S.recipes = d.recipes || []; S.list = d.list || S.list; } else { S.recipes = SEED.slice(); }
     } catch (e) {}
     S.list.overrides = S.list.overrides || {};
+    S.list.edits = S.list.edits && typeof S.list.edits === "object" ? S.list.edits : {};
     S.list.cats = S.list.cats || {};
     S.list.order = Array.isArray(S.list.order) ? S.list.order : [];
     S.list.tags = S.list.tags && typeof S.list.tags === "object" ? S.list.tags : {};
@@ -840,7 +855,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   }
   function persistList() {
     if (S.mode === "db") {
-      var data = { extras: S.list.extras.map(function (e) { return { id: e.id, text: e.text, qty: e.qty || 1 }; }), checked: Object.assign({}, S.list.checked), overrides: Object.assign({}, S.list.overrides), cats: Object.assign({}, S.list.cats), order: S.list.order.slice(), tags: Object.assign({}, S.list.tags), sections: S.list.sections.slice() };
+      var data = { extras: S.list.extras.map(function (e) { return { id: e.id, text: e.text, qty: e.qty || 1, unit: e.unit || "" }; }), checked: Object.assign({}, S.list.checked), overrides: Object.assign({}, S.list.overrides), edits: Object.assign({}, S.list.edits), cats: Object.assign({}, S.list.cats), order: S.list.order.slice(), tags: Object.assign({}, S.list.tags), sections: S.list.sections.slice() };
       queue("lists/main", function () { return S.db.doc("lists/main").set(data); });
     } else saveLocal();
   }
@@ -952,7 +967,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   function adjustQty(key, delta) {
     if (key.indexOf("x:") === 0) {
       S.list.extras = S.list.extras.map(function (e) {
-        return "x:" + e.id === key ? { id: e.id, text: e.text, qty: Math.max(1, (e.qty || 1) + delta) } : e;
+        return "x:" + e.id === key ? Object.assign({}, e, { qty: stepExtra(e.qty || 1, delta) }) : e;
       });
       persistList();
       renderAll();
@@ -961,13 +976,14 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     var it = aggregate().filter(function (x) { return x.key === key; })[0];
     if (!it) return;
     var has = S.list.overrides[key] !== undefined;
-    var cur = has ? S.list.overrides[key] : it.qty;
-    if (it.unit === TASTE) return;
+    var base = baseQty(it);
+    var cur = has ? S.list.overrides[key] : base;
+    if (unitOf(it) === TASTE) return;
     var next = Math.max(0, stepQty(cur, delta));
     /* Stepping past the recipes' own amount (like 1/2 cup) stops there, so - after + gets back to it. */
-    if ((it.qty - cur) * delta > 1e-6 && (next - it.qty) * delta > 1e-6) next = it.qty;
+    if ((base - cur) * delta > 1e-6 && (next - base) * delta > 1e-6) next = base;
     var o = Object.assign({}, S.list.overrides);
-    if (Math.abs(next - it.qty) < 1e-6) delete o[key]; else o[key] = next;
+    if (Math.abs(next - base) < 1e-6) delete o[key]; else o[key] = next;
     S.list.overrides = o;
     if (next === 0) {
       var c = Object.assign({}, S.list.checked);
@@ -977,20 +993,36 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     persistList();
     renderAll();
   }
+  /* - and + on an item typed into the list: never below 1, unless it was set to a fraction like 1/2. */
+  function stepExtra(q, delta) {
+    var n = stepQty(q, delta);
+    return n > 0 ? n : (q < 1 ? q : 1);
+  }
+  /* A recipe item's name and unit can be changed on the list (Edit). The change is kept by the item's key
+     and only affects the list; the recipe itself stays the same. */
+  function editOf(it) { return S.list.edits[it.key] || {}; }
+  function nameOf(it) { var e = editOf(it); return e.name ? e.name : it.name; }
+  function unitOf(it) { var e = editOf(it); return typeof e.unit === "string" ? e.unit : it.unit; }
+  /* The amount the list starts from: the recipes' total, or 1 when a "to taste" item was given a unit. */
+  function baseQty(it) { return it.unit === TASTE ? 1 : it.qty; }
   /* Drops edits and checkmarks for items that no longer come from any picked recipe. */
   function pruneList() {
     var keys = {};
     aggregate().forEach(function (it) { keys[it.key] = true; });
-    var changed = false, o = {}, c = {};
+    var changed = false, o = {}, c = {}, ed = {};
     Object.keys(S.list.overrides).forEach(function (k) { if (keys[k]) o[k] = S.list.overrides[k]; else changed = true; });
+    Object.keys(S.list.edits || {}).forEach(function (k) { if (keys[k]) ed[k] = S.list.edits[k]; else changed = true; });
     Object.keys(S.list.checked).forEach(function (k) { if (k.indexOf("r:") !== 0 || keys[k.slice(2)]) c[k] = true; else changed = true; });
-    if (changed) { S.list.overrides = o; S.list.checked = c; persistList(); }
+    if (changed) { S.list.overrides = o; S.list.edits = ed; S.list.checked = c; persistList(); }
   }
   var sorters = [];
   /* In Reorder mode an unchecked row swaps its quantity buttons for a drag handle. Items move within their own section. */
   function itemRow(x, draggable) {
-    if (!draggable) return itemRowBase(x, null, x.stepKey, !x.on);
-    var html = itemRowBase(x, null, null, false);
+    if (!draggable) {
+      if (S.editing && S.editing.list === "g" && S.editing.key === x.key) return itemEditRow(x);
+      return itemRowBase(x, null, x.stepKey, !x.on, true);
+    }
+    var html = itemRowBase(x, null, null, false, false);
     var grip = '<div class="qstep"><button type="button" class="grip" aria-label="Drag to move ' + esc(x.name) + '">☰</button></div>';
     return html.replace('<li class="item', function () { return '<li data-key="' + esc(x.key) + '" class="item drag'; })
       .replace(/<\/li>$/, function () { return grip + "</li>"; });
@@ -1003,14 +1035,92 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     persistList();
     setTimeout(renderAll, 0);
   }
-  function itemRowBase(x, extraId, stepKey, showTag) {
+  /* The item's name and amount. When it can be edited, it's a plain-looking button that opens the edit form. */
+  function lineHtml(x, act, attr, canEdit) {
+    var inner = (x.qtyText ? '<span class="qty">' + esc(x.qtyText) + "</span> " : "") + esc(x.name);
+    if (!canEdit) return '<span class="line">' + inner + "</span>";
+    return '<button type="button" class="line edit" data-act="' + act + '" ' + attr + ' aria-label="Edit ' + esc(x.name) + '">' + inner +
+      '<span class="pen" aria-hidden="true">✎</span></button>';
+  }
+  function itemRowBase(x, extraId, stepKey, showTag, canEdit) {
     var on = !!S.list.checked[x.key];
-    return '<li class="item' + (on ? " done" : "") + '"><label class="rowlab"><input type="checkbox" class="chk" data-key="' + esc(x.key) + '"' + (on ? " checked" : "") + '>' +
-      '<span class="txt"><span class="line">' + (x.qtyText ? '<span class="qty">' + esc(x.qtyText) + "</span> " : "") + esc(x.name) + "</span>" +
+    return '<li class="item' + (on ? " done" : "") + '"><div class="rowlab"><label class="chkhit"><input type="checkbox" class="chk" data-key="' + esc(x.key) + '"' + (on ? " checked" : "") + ' aria-label="Check off ' + esc(x.name) + '"></label>' +
+      '<span class="txt">' + lineHtml(x, "li-edit", 'data-key="' + esc(x.key) + '"', canEdit) +
       (x.sub ? "<small>" + x.sub + "</small>" : "") +
-      (showTag ? tagSelect(x.key, x.name, x.sec) : "") + "</span></label>" +
+      (showTag ? tagSelect(x.key, x.name, x.sec) : "") + "</span></div>" +
       (stepKey ? '<div class="qstep"><button class="qb" data-act="li-dec" data-key="' + esc(stepKey) + '" aria-label="Buy one fewer ' + esc(x.name) + '">−</button><button class="qb" data-act="li-inc" data-key="' + esc(stepKey) + '" aria-label="Buy one more ' + esc(x.name) + '">+</button></div>' : "") +
       (extraId ? '<button class="x" data-act="rmextra" data-id="' + esc(extraId) + '" aria-label="Remove ' + esc(x.name) + '">×</button>' : "") + "</li>";
+  }
+  /* Edit form for one item: amount, unit, name and (on the grocery list) its store section.
+     Amounts take 2, 1/2, 1 1/2 or 0.5; a unit of "to taste" means no amount. */
+  function editFormHtml(o) {
+    return '<li class="item editing"><form class="iedit" data-list="' + o.list + '" data-key="' + esc(o.key) + '" autocomplete="off">' +
+      '<div class="two"><label class="flab">Amount<input class="ie-qty" type="text" inputmode="text" value="' + esc(o.qty) + '" placeholder="1"></label>' +
+      '<label class="flab">Unit<input class="ie-unit" type="text" list="unitList" autocapitalize="none" value="' + esc(o.unit) + '" placeholder="like bag or lb"></label></div>' +
+      '<label class="flab">Item<input class="ie-name" type="text" value="' + esc(o.name) + '" enterkeyhint="done"></label>' +
+      (o.sec ? '<label class="flab">Store section<select class="ie-sec">' + S.list.sections.map(function (id) {
+        return '<option value="' + id + '"' + (id === o.sec ? " selected" : "") + ">" + esc(SEC_NAME[id]) + "</option>";
+      }).join("") + "</select></label>" : "") +
+      (o.note ? '<p class="note2">' + esc(o.note) + "</p>" : "") +
+      '<div class="actions"><button class="btn small" type="submit">Save</button><button class="btn ghost small" type="button" data-act="ie-cancel">Cancel</button></div>' +
+      "</form></li>";
+  }
+  function itemEditRow(x) {
+    var qty = "", unit = "", name = x.name;
+    if (x.key.indexOf("x:") === 0) {
+      var e = S.list.extras.filter(function (z) { return "x:" + z.id === x.key; })[0] || {};
+      unit = e.unit || "";
+      qty = unit === TASTE ? "" : plainQty(e.qty || 1);
+    } else {
+      var it = aggregate().filter(function (z) { return "r:" + z.key === x.key; })[0];
+      if (it) {
+        unit = unitOf(it);
+        var ov = S.list.overrides[it.key];
+        qty = unit === TASTE ? "" : plainQty(ov !== undefined ? ov : baseQty(it));
+      }
+    }
+    return editFormHtml({ list: "g", key: x.key, qty: qty, unit: unit, name: name, sec: x.sec,
+      note: x.key.indexOf("r:") === 0 ? "This changes the list only. The recipe stays the same." : "" });
+  }
+  /* Reads the edit form. Returns null (after a message) when something needs fixing. */
+  function readEditForm(f) {
+    var name = f.querySelector(".ie-name").value.replace(/\s+/g, " ").trim();
+    var qv = f.querySelector(".ie-qty").value.trim(), unit = cleanUnit(f.querySelector(".ie-unit").value);
+    if (isTaste(qv)) unit = TASTE;
+    if (!name) { toast("Give the item a name."); return null; }
+    var qty = 0;
+    if (unit !== TASTE) {
+      qty = qv ? parseQty(qv) : 1;
+      if (!(qty > 0)) { toast("Enter an amount, like 2 or 1/2."); return null; }
+      qty = Math.round(qty * 1000) / 1000;
+    }
+    var sel = f.querySelector(".ie-sec");
+    return { name: name, unit: unit, qty: qty, sec: sel ? sel.value : null };
+  }
+  function saveGroceryEdit(key, v) {
+    if (key.indexOf("x:") === 0) {
+      S.list.extras = S.list.extras.map(function (e) {
+        return "x:" + e.id === key ? Object.assign({}, e, { text: v.name, qty: v.unit === TASTE ? 1 : v.qty, unit: v.unit }) : e;
+      });
+    } else {
+      var it = aggregate().filter(function (z) { return "r:" + z.key === key; })[0];
+      if (!it) return;
+      var ed = Object.assign({}, S.list.edits), o = Object.assign({}, S.list.overrides), entry = {};
+      if (v.name !== it.name) entry.name = v.name;
+      if (v.unit !== it.unit) entry.unit = v.unit;
+      if (entry.name || typeof entry.unit === "string") ed[it.key] = entry; else delete ed[it.key];
+      S.list.edits = ed;
+      var base = baseQty(it);
+      if (v.unit === TASTE || Math.abs(v.qty - base) < 1e-6) delete o[it.key]; else o[it.key] = v.qty;
+      S.list.overrides = o;
+    }
+    /* The section picked in the form sticks to the item's (new) name, like the section tag does. */
+    if (v.sec && SEC_NAME[v.sec]) {
+      var tg = Object.assign({}, S.list.tags), tk = tagKey(v.name);
+      delete tg[tk];
+      S.list.tags = tg;
+      if (sectionOf(key, v.name) !== v.sec) { tg = Object.assign({}, S.list.tags); tg[tk] = v.sec; S.list.tags = tg; }
+    }
   }
   function sectionEditor() {
     var ids = S.list.sections, last = ids.length - 1;
@@ -1040,20 +1150,25 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     var skipped = [], items = [];
     aggregate().forEach(function (it) {
       var ov = S.list.overrides[it.key], has = ov !== undefined;
-      var key = "r:" + it.key;
-      if (it.unit === TASTE) {
-        items.push({ on: !!S.list.checked[key], name: it.name, sec: sectionOf(key, it.name), key: key, qtyText: "", sub: "To taste · " + esc(it.from.join(", ")), stepKey: null, extraId: null });
+      var key = "r:" + it.key, name = nameOf(it), unit = unitOf(it);
+      var edited = !!S.list.edits[it.key];
+      /* "edited, was ..." shows what the recipes asked for, with a Reset that puts it back. */
+      var was = (has || edited) ? ' · edited, was ' + esc((it.unit === TASTE ? TASTE : buyText(it.qty, it.unit)) + (name !== it.name ? " " + it.name : "")) +
+        ' <button class="link" data-act="li-reset" data-key="' + esc(it.key) + '">Reset</button>' : "";
+      if (unit === TASTE) {
+        items.push({ on: !!S.list.checked[key], name: name, sec: sectionOf(key, name), key: key, qtyText: "", sub: "To taste · " + esc(it.from.join(", ")) + was, stepKey: null, extraId: null });
         return;
       }
-      var qty = has ? ov : it.qty;
-      if (qty <= 0) { skipped.push(it); return; }
-      var sub = esc(it.from.join(", ")) + (has ? ' · edited, was ' + esc(fmtQty(it.qty)) + ' <button class="link" data-act="li-reset" data-key="' + esc(it.key) + '">Reset</button>' : "");
-      items.push({ on: !!S.list.checked[key], name: it.name, sec: sectionOf(key, it.name), key: key, qtyText: buyText(qty, it.unit), sub: sub, stepKey: it.key, extraId: null });
+      var qty = has ? ov : baseQty(it);
+      if (qty <= 0) { skipped.push({ key: it.key, name: name, was: buyText(baseQty(it), unit) }); return; }
+      var sub = esc(it.from.join(", ")) + was;
+      items.push({ on: !!S.list.checked[key], name: name, sec: sectionOf(key, name), key: key, qtyText: buyText(qty, unit), sub: sub, stepKey: it.key, extraId: null });
     });
     S.list.extras.forEach(function (e) {
-      var key = "x:" + e.id;
-      items.push({ on: !!S.list.checked[key], name: e.text, sec: sectionOf(key, e.text), key: key, qtyText: buyText(e.qty || 1, ""), sub: "Added by you", stepKey: key, extraId: e.id });
+      var key = "x:" + e.id, taste = e.unit === TASTE;
+      items.push({ on: !!S.list.checked[key], name: e.text, sec: sectionOf(key, e.text), key: key, qtyText: taste ? "" : buyText(e.qty || 1, e.unit || ""), sub: taste ? "To taste · Added by you" : "Added by you", stepKey: taste ? null : key, extraId: e.id });
     });
+    if (S.editing && S.editing.list === "g" && !items.some(function (x) { return x.key === S.editing.key; })) S.editing = null;
     var byName = function (a, b) { return a.name.toLowerCase().localeCompare(b.name.toLowerCase()); };
     var rank = function (k) { var i = S.list.order.indexOf(k); return i < 0 ? 1e9 : i; };
     var byOrder = function (a, b) { var d = rank(a.key) - rank(b.key); return d !== 0 ? d : byName(a, b); };
@@ -1085,8 +1200,8 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     }
     if (!S.editSections && skipped.length) {
       h += '<div class="group"><h2>Not buying <span>' + skipped.length + '</span></h2><ul class="items">' + skipped.map(function (it) {
-        return '<li class="item skip"><div class="rowlab"><span class="txt"><span class="line">' + esc(it.name) + '</span><small>Was ' + esc(buyText(it.qty, it.unit)) + '</small></span></div>' +
-          '<div class="qstep"><button class="btn ghost small" data-act="li-reset" data-key="' + esc(it.key) + '">Put back</button></div></li>';
+        return '<li class="item skip"><div class="rowlab"><span class="txt"><span class="line">' + esc(it.name) + '</span><small>Was ' + esc(it.was) + '</small></span></div>' +
+          '<div class="qstep"><button class="btn ghost small" data-act="li-putback" data-key="' + esc(it.key) + '">Put back</button></div></li>';
       }).join("") + "</ul></div>";
     }
     var checkedExtras = done.some(function (x) { return !!x.extraId; });
@@ -1121,14 +1236,18 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   /* ---------- Costco list ---------- */
   function costcoRow(x) {
     var on = !!S.costco.checked[x.id];
-    return '<li class="item' + (on ? " done" : "") + '"><label class="rowlab"><input type="checkbox" class="chk" data-id="' + esc(x.id) + '"' + (on ? " checked" : "") + '>' +
-      '<span class="txt"><span class="line"><span class="qty">' + esc(buyText(x.qty, x.unit)) + "</span> " + esc(x.text) + "</span>" +
-      "</span></label>" +
-      (on ? "" : '<div class="qstep"><button class="qb" data-act="co-dec" data-id="' + esc(x.id) + '" aria-label="Buy one fewer ' + esc(x.text) + '">−</button><button class="qb" data-act="co-inc" data-id="' + esc(x.id) + '" aria-label="Buy one more ' + esc(x.text) + '">+</button></div>') +
+    if (S.editing && S.editing.list === "c" && S.editing.key === x.id) {
+      return editFormHtml({ list: "c", key: x.id, qty: x.unit === TASTE ? "" : plainQty(x.qty), unit: x.unit || "", name: x.text, sec: null, note: "" });
+    }
+    return '<li class="item' + (on ? " done" : "") + '"><div class="rowlab"><label class="chkhit"><input type="checkbox" class="chk" data-id="' + esc(x.id) + '"' + (on ? " checked" : "") + ' aria-label="Check off ' + esc(x.text) + '"></label>' +
+      '<span class="txt">' + lineHtml({ qtyText: x.unit === TASTE ? TASTE : buyText(x.qty, x.unit), name: x.text }, "co-edit", 'data-id="' + esc(x.id) + '"', true) +
+      "</span></div>" +
+      (on || x.unit === TASTE ? "" : '<div class="qstep"><button class="qb" data-act="co-dec" data-id="' + esc(x.id) + '" aria-label="Buy one fewer ' + esc(x.text) + '">−</button><button class="qb" data-act="co-inc" data-id="' + esc(x.id) + '" aria-label="Buy one more ' + esc(x.text) + '">+</button></div>') +
       '<button class="x" data-act="co-rm" data-id="' + esc(x.id) + '" aria-label="Remove ' + esc(x.text) + '">×</button></li>';
   }
   function renderCostco() {
     var items = S.costco.items;
+    if (S.editing && S.editing.list === "c" && !items.some(function (x) { return x.id === S.editing.key; })) S.editing = null;
     var open = items.filter(function (x) { return !S.costco.checked[x.id]; });
     var done = items.filter(function (x) { return !!S.costco.checked[x.id]; });
     var h = "";
@@ -1298,7 +1417,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
       b.setAttribute("aria-pressed", (b.getAttribute("data-id") === "special") === S.edSpecial ? "true" : "false");
     });
   }
-  function go(view) { S.view = view; S.editSections = false; S.confirmDelete = null; S.confirmClear = false; S.confirmClearCostco = false; renderAll(); window.scrollTo(0, 0); }
+  function go(view) { S.view = view; S.editing = null; S.editSections = false; S.confirmDelete = null; S.confirmClear = false; S.confirmClearCostco = false; renderAll(); window.scrollTo(0, 0); }
 
   document.addEventListener("click", function (e) {
     var el = e.target.closest("[data-act]");
@@ -1309,11 +1428,14 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     if (act === "tab-costco") return go("costco");
     if (act === "co-dec" || act === "co-inc") {
       S.costco.items = S.costco.items.map(function (x) {
-        return x.id === id ? Object.assign({}, x, { qty: Math.max(1, x.qty + (act === "co-inc" ? 1 : -1)) }) : x;
+        return x.id === id ? Object.assign({}, x, { qty: stepExtra(x.qty, act === "co-inc" ? 1 : -1) }) : x;
       });
       persistCostco();
       return renderAll();
     }
+    if (act === "li-edit") { S.editing = { list: "g", key: el.getAttribute("data-key") }; S.reorder = false; return renderAll(); }
+    if (act === "co-edit") { S.editing = { list: "c", key: id }; return renderAll(); }
+    if (act === "ie-cancel") { S.editing = null; return renderAll(); }
     if (act === "co-rm") { removeCostcoItem(id); persistCostco(); return renderAll(); }
     if (act === "co-uncheck") { S.costco.checked = {}; persistCostco(); return renderAll(); }
     if (act === "co-rmchecked") {
@@ -1385,7 +1507,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
       pruneList();
       return renderAll();
     }
-    if (act === "reorder") { S.reorder = !S.reorder; return renderAll(); }
+    if (act === "reorder") { S.reorder = !S.reorder; S.editing = null; return renderAll(); }
     if (act === "sections") { S.editSections = !S.editSections; S.reorder = false; renderAll(); return window.scrollTo(0, 0); }
     if (act === "sec-up" || act === "sec-down") {
       var secs = S.list.sections.slice(), si = secs.indexOf(id), sj = si + (act === "sec-up" ? -1 : 1);
@@ -1399,10 +1521,13 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     if (act === "sec-reset") { S.list.sections = cleanSections([]); persistList(); return renderAll(); }
     if (act === "li-dec") return adjustQty(el.getAttribute("data-key"), -1);
     if (act === "li-inc") return adjustQty(el.getAttribute("data-key"), 1);
-    if (act === "li-reset") {
+    if (act === "li-reset" || act === "li-putback") {
+      var rk = el.getAttribute("data-key");
       var o2 = Object.assign({}, S.list.overrides);
-      delete o2[el.getAttribute("data-key")];
+      delete o2[rk];
       S.list.overrides = o2;
+      /* Reset also undoes a name or unit change; Put back only brings the item back. */
+      if (act === "li-reset") { var e2 = Object.assign({}, S.list.edits); delete e2[rk]; S.list.edits = e2; }
       persistList();
       return renderAll();
     }
@@ -1419,6 +1544,8 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
       S.list.extras = [];
       S.list.checked = {};
       S.list.overrides = {};
+      S.list.edits = {};
+      S.editing = null;
       persistList();
       toast("List cleared");
       return renderAll();
@@ -1453,6 +1580,34 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     renderAll();
   });
 
+  $("listBody").addEventListener("submit", function (e) {
+    var f = e.target;
+    if (!f.classList || !f.classList.contains("iedit")) return;
+    e.preventDefault();
+    var v = readEditForm(f);
+    if (!v) return;
+    saveGroceryEdit(f.getAttribute("data-key"), v);
+    S.editing = null;
+    persistList();
+    toast("Item updated");
+    renderAll();
+  });
+
+  $("costcoBody").addEventListener("submit", function (e) {
+    var f = e.target;
+    if (!f.classList || !f.classList.contains("iedit")) return;
+    e.preventDefault();
+    var v = readEditForm(f), id = f.getAttribute("data-key");
+    if (!v) return;
+    S.costco.items = S.costco.items.map(function (x) {
+      return x.id === id ? Object.assign({}, x, { text: v.name, qty: v.unit === TASTE ? 1 : v.qty, unit: v.unit }) : x;
+    });
+    S.editing = null;
+    persistCostco();
+    toast("Item updated");
+    renderAll();
+  });
+
   $("costcoBody").addEventListener("change", function (e) {
     var c = e.target;
     if (!c.classList || !c.classList.contains("chk")) return;
@@ -1479,7 +1634,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     e.preventDefault();
     var input = $("addInput"), text = input.value.trim();
     if (!text) return;
-    S.list.extras = S.list.extras.concat([{ id: newId(), text: text, qty: 1 }]);
+    S.list.extras = S.list.extras.concat([{ id: newId(), text: text, qty: 1, unit: "" }]);
     input.value = "";
     persistList();
     renderAll();
@@ -1532,9 +1687,10 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     db.doc("lists/main").onSnapshot(function (snap) {
       var d = snap.exists ? snap.data() : null;
       S.list = {
-        extras: d && d.extras ? d.extras.map(function (x) { return { id: x.id, text: x.text, qty: x.qty > 0 ? x.qty : 1 }; }) : [],
+        extras: d && d.extras ? d.extras.map(function (x) { return { id: x.id, text: x.text, qty: x.qty > 0 ? x.qty : 1, unit: x.unit || "" }; }) : [],
         checked: Object.assign({}, d && d.checked ? d.checked : {}),
         overrides: Object.assign({}, d && d.overrides ? d.overrides : {}),
+        edits: Object.assign({}, d && d.edits ? d.edits : {}),
         cats: Object.assign({}, d && d.cats ? d.cats : {}),
         order: d && Array.isArray(d.order) ? d.order.slice() : [],
         tags: Object.assign({}, d && d.tags ? d.tags : {}),
