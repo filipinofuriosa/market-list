@@ -141,6 +141,7 @@ h1 {
 .btn.ghost { background: transparent; color: var(--fg); border-color: var(--line); }
 .btn.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 .btn.small { min-height: 40px; padding: 0 14px; font-size: 14px; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 16px; }
 
 /* Daily / Special occasion: a small two-way switch, used as the recipe filter and in the editor. */
@@ -1023,6 +1024,18 @@ h1 {
       '<div class="actions"><button class="btn small" data-act="sections">Done</button>' +
       (custom ? '<button class="btn ghost small" data-act="sec-reset">Reset to typical order</button>' : "") + "</div>";
   }
+  /* Email list: opens the phone's email app with what's still unchecked on the Market Basket list, by store section,
+     in the Store order. No one is filled in as the recipient; pick who gets it in the email app. Costco isn't included. */
+  function emailHref(open, byOrder) {
+    var out = ["Market Basket list"];
+    S.list.sections.forEach(function (id) {
+      var g = open.filter(function (x) { return x.sec === id; }).sort(byOrder);
+      if (!g.length) return;
+      out.push("", SEC_NAME[id]);
+      g.forEach(function (x) { out.push("- " + (x.qtyText ? x.qtyText + " " + x.name : x.name + " (to taste)")); });
+    });
+    return "mailto:?subject=" + encodeURIComponent("Market Basket list") + "&body=" + encodeURIComponent(out.join("\r\n"));
+  }
   function renderList() {
     var skipped = [], items = [];
     aggregate().forEach(function (it) {
@@ -1056,7 +1069,8 @@ h1 {
       if (!open.length) h += '<p class="hint-text">Everything is checked off.</p>';
       h += '<div class="actions">' + (open.length > 1 && window.Sortable
         ? '<button class="btn ghost small" data-act="reorder" aria-pressed="' + (S.reorder ? "true" : "false") + '">' + (S.reorder ? "Done reordering" : "Reorder items") + "</button>"
-        : "") + (S.reorder ? "" : '<button class="btn ghost small" data-act="sections">Store order</button>') + "</div>";
+        : "") + (S.reorder ? "" : '<button class="btn ghost small" data-act="sections">Store order</button>') +
+        (S.reorder || !open.length ? "" : '<a class="btn ghost small" href="' + esc(emailHref(open, byOrder)) + '">Email list</a>') + "</div>";
       if (S.reorder) h += '<p class="note">Hold the handle on the right and drag an item to move it within its section. To move it to another section, change its section tag.</p>';
       S.list.sections.forEach(function (id) {
         var g = open.filter(function (x) { return x.sec === id; }).sort(byOrder);
