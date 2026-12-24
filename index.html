@@ -713,7 +713,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   /* ---------- State ---------- */
   var S = {
     recipes: [],
-    list: { extras: [], checked: {}, overrides: {}, edits: {}, cats: {}, order: [], tags: {}, sections: [] },
+    list: { extras: [], checked: {}, overrides: {}, edits: {}, cleared: {}, cats: {}, order: [], tags: {}, sections: [] },
     costco: { items: [], checked: {} },
     editing: null,
     reorder: false,
@@ -786,6 +786,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     } catch (e) {}
     S.list.overrides = S.list.overrides || {};
     S.list.edits = S.list.edits && typeof S.list.edits === "object" ? S.list.edits : {};
+    S.list.cleared = S.list.cleared && typeof S.list.cleared === "object" ? S.list.cleared : {};
     S.list.cats = S.list.cats || {};
     S.list.order = Array.isArray(S.list.order) ? S.list.order : [];
     S.list.tags = S.list.tags && typeof S.list.tags === "object" ? S.list.tags : {};
@@ -855,7 +856,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   }
   function persistList() {
     if (S.mode === "db") {
-      var data = { extras: S.list.extras.map(function (e) { return { id: e.id, text: e.text, qty: e.qty || 1, unit: e.unit || "" }; }), checked: Object.assign({}, S.list.checked), overrides: Object.assign({}, S.list.overrides), edits: Object.assign({}, S.list.edits), cats: Object.assign({}, S.list.cats), order: S.list.order.slice(), tags: Object.assign({}, S.list.tags), sections: S.list.sections.slice() };
+      var data = { extras: S.list.extras.map(function (e) { return { id: e.id, text: e.text, qty: e.qty || 1, unit: e.unit || "" }; }), checked: Object.assign({}, S.list.checked), overrides: Object.assign({}, S.list.overrides), edits: Object.assign({}, S.list.edits), cleared: Object.assign({}, S.list.cleared), cats: Object.assign({}, S.list.cats), order: S.list.order.slice(), tags: Object.assign({}, S.list.tags), sections: S.list.sections.slice() };
       queue("lists/main", function () { return S.db.doc("lists/main").set(data); });
     } else saveLocal();
   }
@@ -1005,15 +1006,23 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   function unitOf(it) { var e = editOf(it); return typeof e.unit === "string" ? e.unit : it.unit; }
   /* The amount the list starts from: the recipes' total, or 1 when a "to taste" item was given a unit. */
   function baseQty(it) { return it.unit === TASTE ? 1 : it.qty; }
+  /* Clear checked: a recipe item that was cleared is kept by its key with the recipes' total at that time,
+     and stays off the list while that total is the same. If a newly picked recipe changes the total,
+     the item shows again. Unpicking the recipe forgets it (pruneList). */
+  function isCleared(it) {
+    var v = S.list.cleared[it.key];
+    return v !== undefined && Math.abs(v - baseQty(it)) < 1e-6;
+  }
   /* Drops edits and checkmarks for items that no longer come from any picked recipe. */
   function pruneList() {
     var keys = {};
     aggregate().forEach(function (it) { keys[it.key] = true; });
-    var changed = false, o = {}, c = {}, ed = {};
+    var changed = false, o = {}, c = {}, ed = {}, cl = {};
     Object.keys(S.list.overrides).forEach(function (k) { if (keys[k]) o[k] = S.list.overrides[k]; else changed = true; });
     Object.keys(S.list.edits || {}).forEach(function (k) { if (keys[k]) ed[k] = S.list.edits[k]; else changed = true; });
+    Object.keys(S.list.cleared || {}).forEach(function (k) { if (keys[k]) cl[k] = S.list.cleared[k]; else changed = true; });
     Object.keys(S.list.checked).forEach(function (k) { if (k.indexOf("r:") !== 0 || keys[k.slice(2)]) c[k] = true; else changed = true; });
-    if (changed) { S.list.overrides = o; S.list.edits = ed; S.list.checked = c; persistList(); }
+    if (changed) { S.list.overrides = o; S.list.edits = ed; S.list.cleared = cl; S.list.checked = c; persistList(); }
   }
   var sorters = [];
   /* In Reorder mode an unchecked row swaps its quantity buttons for a drag handle. Items move within their own section. */
@@ -1149,6 +1158,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   function renderList() {
     var skipped = [], items = [];
     aggregate().forEach(function (it) {
+      if (isCleared(it)) return;
       var ov = S.list.overrides[it.key], has = ov !== undefined;
       var key = "r:" + it.key, name = nameOf(it), unit = unitOf(it);
       var edited = !!S.list.edits[it.key];
@@ -1175,9 +1185,12 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
     var open = items.filter(function (x) { return !x.on; });
     var done = items.filter(function (x) { return x.on; }).sort(byName);
     if (open.length < 2) S.reorder = false;
+    var hasCleared = aggregate().some(isCleared);
     var h = "";
     if (S.editSections) {
       h += sectionEditor();
+    } else if (!items.length && hasCleared) {
+      h += '<p class="hint-text">Nothing left to buy. Anything else you need, type into the box above.</p>';
     } else if (!items.length) {
       h += '<p class="hint-text">Pick recipes on the Recipes tab and their ingredients show up here. Anything else you need, type into the box above.</p>';
     } else {
@@ -1204,12 +1217,11 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
           '<div class="qstep"><button class="btn ghost small" data-act="li-putback" data-key="' + esc(it.key) + '">Put back</button></div></li>';
       }).join("") + "</ul></div>";
     }
-    var checkedExtras = done.some(function (x) { return !!x.extraId; });
     if (!S.editSections && done.length) {
       h += '<div class="actions"><button class="btn ghost small" data-act="uncheck">Uncheck everything</button>' +
-        (checkedExtras ? '<button class="btn ghost small" data-act="rmchecked">Remove checked extras</button>' : "") + "</div>";
+        '<button class="btn ghost small" data-act="rmchecked">Clear checked</button></div>';
     }
-    if (!S.editSections && (items.length || skipped.length)) {
+    if (!S.editSections && (items.length || skipped.length || hasCleared)) {
       if (S.confirmClear) h += '<p class="note">This removes everything on the list. Your saved recipes, section tags and Costco list stay.</p>';
       h += '<div class="actions">' + (S.confirmClear
         ? '<button class="btn danger" data-act="clearlist">Tap again to clear</button><button class="btn ghost" data-act="clearcancel">Cancel</button>'
@@ -1545,18 +1557,24 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
       S.list.checked = {};
       S.list.overrides = {};
       S.list.edits = {};
+      S.list.cleared = {};
       S.editing = null;
       persistList();
       toast("List cleared");
       return renderAll();
     }
     if (act === "uncheck") { S.list.checked = {}; persistList(); return renderAll(); }
+    /* Clear checked: typed-in items that are checked are removed; checked recipe items leave the list
+       (see isCleared). Everything unchecked stays as it is. */
     if (act === "rmchecked") {
-      S.list.extras = S.list.extras.filter(function (x) { return !S.list.checked["x:" + x.id]; });
-      var keep = {};
-      Object.keys(S.list.checked).forEach(function (k) { if (k.indexOf("x:") !== 0) keep[k] = true; });
-      S.list.checked = keep;
+      var ck = S.list.checked, cleared = Object.assign({}, S.list.cleared), n = 0;
+      S.list.extras = S.list.extras.filter(function (x) { if (ck["x:" + x.id]) { n++; return false; } return true; });
+      aggregate().forEach(function (it) { if (ck["r:" + it.key] && !isCleared(it)) { cleared[it.key] = baseQty(it); n++; } });
+      S.list.cleared = cleared;
+      S.list.checked = {};
+      S.editing = null;
       persistList();
+      toast(n === 1 ? "Cleared 1 checked item" : "Cleared " + n + " checked items");
       return renderAll();
     }
   });
@@ -1691,6 +1709,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
         checked: Object.assign({}, d && d.checked ? d.checked : {}),
         overrides: Object.assign({}, d && d.overrides ? d.overrides : {}),
         edits: Object.assign({}, d && d.edits ? d.edits : {}),
+        cleared: Object.assign({}, d && d.cleared ? d.cleared : {}),
         cats: Object.assign({}, d && d.cats ? d.cats : {}),
         order: d && Array.isArray(d.order) ? d.order.slice() : [],
         tags: Object.assign({}, d && d.tags ? d.tags : {}),
